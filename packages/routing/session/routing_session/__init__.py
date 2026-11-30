@@ -5,5 +5,11 @@ from routing_session.manager import (
     SessionManager,
     SessionManagerRegistry,
 )
+from routing_session.redis_manager import RedisSessionManager
 
-__all__ = ["InMemorySessionManager", "SessionManager", "SessionManagerRegistry"]
+__all__ = [
+    "InMemorySessionManager",
+    "RedisSessionManager",
+    "SessionManager",
+    "SessionManagerRegistry",
+]

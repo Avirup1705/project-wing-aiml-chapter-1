@@ -2,11 +2,16 @@
 
 Owner: B3
 """
+from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from contracts.models import SessionState
+
+from routing_session.redis_manager import RedisSessionManager
+
+
 
 
 class SessionManager(Protocol):
@@ -118,3 +123,4 @@ class SessionManagerRegistry:
         cls.register("in_memory", lambda **kwargs: InMemorySessionManager())
         cls.register("default", lambda **kwargs: InMemorySessionManager())
         cls.register("unset", lambda **kwargs: InMemorySessionManager())
+        cls.register("redis", lambda **kw: RedisSessionManager(**kw))

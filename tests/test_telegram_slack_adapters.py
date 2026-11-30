@@ -1,0 +1,500 @@
+"""Unit tests for the Telegram and Slack surface adapters (Issue #2 – A1).
+
+Tests are grouped by adapter and cover:
+- Normal / happy-path payloads.
+- Missing fields (safe defaults must be returned).
+- Malformed/empty payloads.
+- Telegram bot-command detection (/start, /reset, unknown commands).
+- Slack URL-verification challenge handling.
+- Slack mention / event-callback payloads.
+- supports_markdown flag correctness per surface.
+- adapter_registry lookup (valid and invalid surface names).
+
+All tests are pure-Python; no network calls or external services are needed.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict
+
+import pytest
+from contracts.models import ActionRequest, ApprovalRequest, Response, RouteDecision
+from surfaces_telegram_slack.adapter import SlackAdapter, TelegramAdapter, _extract_telegram_command
+from surfaces_telegram_slack.adapter_registry import ADAPTERS, get_adapter
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+_TELEGRAM = TelegramAdapter()
+_SLACK = SlackAdapter()
+
+
+def _make_telegram_payload(
+    update_id: int = 1,
+    user_id: int = 42,
+    chat_id: int = 777,
+    text: str = "hello",
+) -> dict:
+    return {
+        "update_id": update_id,
+        "message": {
+            "message_id": 1,
+            "from": {"id": user_id, "username": "testuser"},
+            "chat": {"id": chat_id, "type": "private"},
+            "date": 1730000000,
+            "text": text,
+        },
+    }
+
+
+def _make_slack_event_payload(
+    user: str = "U111",
+    text: str = "hello slack",
+    channel: str = "C222",
+    event_id: str = "EV123",
+) -> dict:
+    return {
+        "type": "event_callback",
+        "event_id": event_id,
+        "event": {
+            "type": "message",
+            "user": user,
+            "text": text,
+            "ts": "1730000000.000200",
+            "channel": channel,
+        },
+    }
+
+
+# ===========================================================================
+# _extract_telegram_command (module-level helper)
+# ===========================================================================
+
+
+class TestExtractTelegramCommand:
+    def test_start_command(self) -> None:
+        assert _extract_telegram_command("/start") == "/start"
+
+    def test_reset_command(self) -> None:
+        assert _extract_telegram_command("/reset") == "/reset"
+
+    def test_command_with_arguments(self) -> None:
+        assert _extract_telegram_command("/reset please do it") == "/reset"
+
+    def test_command_with_at_suffix(self) -> None:
+        # Telegram sometimes includes the bot username: /start@mybot
+        assert _extract_telegram_command("/start@mybot") == "/start"
+
+    def test_unknown_command_still_extracted(self) -> None:
+        # Any leading / text is treated as a command token.
+        assert _extract_telegram_command("/help") == "/help"
+
+    def test_non_command_text_returns_none(self) -> None:
+        assert _extract_telegram_command("hello world") is None
+
+    def test_empty_string_returns_none(self) -> None:
+        assert _extract_telegram_command("") is None
+
+
+# ===========================================================================
+# TelegramAdapter
+# ===========================================================================
+
+
+class TestTelegramAdapterParseInbound:
+    # ── happy path ──────────────────────────────────────────────────────────
+
+    def test_normal_payload_required_keys(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload())
+        assert result["surface_type"] == "telegram"
+        assert result["external_user_id"] == "42"
+        assert result["text"] == "hello"
+        assert result["client_id"] == "telegram-bot-gateway"
+        assert result["channel_id"] == "777"
+        assert result["is_interactive"] is True
+        assert result["supports_markdown"] is False
+
+    def test_normal_payload_no_command(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload(text="just some text"))
+        assert result["command"] is None
+
+    def test_start_command_detected(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload(text="/start"))
+        assert result["command"] == "/start"
+
+    def test_reset_command_detected(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload(text="/reset"))
+        assert result["command"] == "/reset"
+
+    def test_command_with_trailing_args(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload(text="/reset now please"))
+        assert result["command"] == "/reset"
+        assert result["text"] == "/reset now please"
+
+    def test_raw_update_preserved(self) -> None:
+        payload = _make_telegram_payload()
+        result = _TELEGRAM.parse_inbound(payload)
+        assert result["raw_update"] is payload
+
+    # ── missing / malformed fields ───────────────────────────────────────────
+
+    def test_missing_from_field_uses_default_user(self) -> None:
+        payload: Dict[str, Any] = {"message": {"text": "hi"}}
+        result = _TELEGRAM.parse_inbound(payload)
+        assert result["external_user_id"] == "telegram-user"
+
+    def test_missing_chat_field_uses_default_channel(self) -> None:
+        payload: Dict[str, Any] = {"message": {"text": "hi"}}
+        result = _TELEGRAM.parse_inbound(payload)
+        assert result["channel_id"] == "chat-001"
+
+    def test_missing_text_field_uses_empty_string(self) -> None:
+        payload: Dict[str, Any] = {"message": {}}
+        result = _TELEGRAM.parse_inbound(payload)
+        assert result["text"] == ""
+        assert result["command"] is None
+
+    def test_empty_payload_returns_safe_defaults(self) -> None:
+        result = _TELEGRAM.parse_inbound({})
+        # When no ``message`` key, the adapter treats payload as msg.
+        assert result["surface_type"] == "telegram"
+        assert result["client_id"] == "telegram-bot-gateway"
+        assert result["supports_markdown"] is False
+
+    def test_bare_message_dict_accepted(self) -> None:
+        """Telegram legacy: payload IS the message (no ``update_id`` wrapper)."""
+        bare = {
+            "from": {"id": 99},
+            "chat": {"id": 55},
+            "text": "bare",
+        }
+        result = _TELEGRAM.parse_inbound(bare)
+        assert result["external_user_id"] == "99"
+        assert result["channel_id"] == "55"
+        assert result["text"] == "bare"
+
+    # ── supports_markdown constant ───────────────────────────────────────────
+
+    def test_supports_markdown_is_false(self) -> None:
+        result = _TELEGRAM.parse_inbound(_make_telegram_payload())
+        assert result["supports_markdown"] is False
+
+
+# ===========================================================================
+# SlackAdapter
+# ===========================================================================
+
+
+class TestSlackAdapterParseInbound:
+    # ── URL verification challenge ───────────────────────────────────────────
+
+    def test_challenge_payload_returns_challenge_key(self) -> None:
+        payload = {"type": "url_verification", "challenge": "abc123XYZ"}
+        result = _SLACK.parse_inbound(payload)
+        assert result["challenge"] == "abc123XYZ"
+        assert result["surface_type"] == "slack"
+
+    def test_challenge_payload_text_is_empty(self) -> None:
+        payload = {"type": "url_verification", "challenge": "token"}
+        result = _SLACK.parse_inbound(payload)
+        assert result["text"] == ""
+
+    def test_challenge_payload_is_not_interactive(self) -> None:
+        payload = {"type": "url_verification", "challenge": "token"}
+        result = _SLACK.parse_inbound(payload)
+        assert result["is_interactive"] is False
+
+    def test_challenge_payload_has_client_id(self) -> None:
+        payload = {"type": "url_verification", "challenge": "token"}
+        result = _SLACK.parse_inbound(payload)
+        assert result["client_id"] == "slack-bot-gateway"
+
+    # ── normal event callback ────────────────────────────────────────────────
+
+    def test_normal_event_required_keys(self) -> None:
+        result = _SLACK.parse_inbound(_make_slack_event_payload())
+        assert result["surface_type"] == "slack"
+        assert result["external_user_id"] == "U111"
+        assert result["text"] == "hello slack"
+        assert result["client_id"] == "slack-bot-gateway"
+        assert result["channel_id"] == "C222"
+        assert result["is_interactive"] is True
+        assert result["supports_markdown"] is True
+
+    def test_mention_event_text_preserved(self) -> None:
+        text = "<@UBOT123> please do something"
+        result = _SLACK.parse_inbound(_make_slack_event_payload(text=text))
+        assert result["text"] == text
+
+    def test_raw_event_preserved(self) -> None:
+        payload = _make_slack_event_payload()
+        result = _SLACK.parse_inbound(payload)
+        assert result["raw_event"] is payload
+
+    # ── missing / malformed fields ───────────────────────────────────────────
+
+    def test_missing_event_key_falls_back_to_payload(self) -> None:
+        """If no ``event`` key, the top-level dict is treated as the event."""
+        payload = {"user": "U999", "text": "direct", "channel": "C000"}
+        result = _SLACK.parse_inbound(payload)
+        assert result["external_user_id"] == "U999"
+        assert result["text"] == "direct"
+        assert result["channel_id"] == "C000"
+
+    def test_missing_user_uses_default(self) -> None:
+        payload = {"event": {"text": "hi", "channel": "C001"}}
+        result = _SLACK.parse_inbound(payload)
+        assert result["external_user_id"] == "slack-user"
+
+    def test_missing_channel_uses_default(self) -> None:
+        payload = {"event": {"user": "U1", "text": "hi"}}
+        result = _SLACK.parse_inbound(payload)
+        assert result["channel_id"] == "C001"
+
+    def test_missing_text_uses_empty_string(self) -> None:
+        payload = {"event": {"user": "U1", "channel": "C1"}}
+        result = _SLACK.parse_inbound(payload)
+        assert result["text"] == ""
+
+    def test_empty_payload_returns_safe_defaults(self) -> None:
+        result = _SLACK.parse_inbound({})
+        assert result["surface_type"] == "slack"
+        assert result["client_id"] == "slack-bot-gateway"
+
+    # ── supports_markdown constant ───────────────────────────────────────────
+
+    def test_supports_markdown_is_true(self) -> None:
+        result = _SLACK.parse_inbound(_make_slack_event_payload())
+        assert result["supports_markdown"] is True
+
+
+# ===========================================================================
+# adapter_registry
+# ===========================================================================
+
+
+class TestAdapterRegistry:
+    def test_telegram_key_present(self) -> None:
+        assert "telegram" in ADAPTERS
+
+    def test_slack_key_present(self) -> None:
+        assert "slack" in ADAPTERS
+
+    def test_get_adapter_telegram_is_callable(self) -> None:
+        fn = get_adapter("telegram")
+        assert callable(fn)
+
+    def test_get_adapter_slack_is_callable(self) -> None:
+        fn = get_adapter("slack")
+        assert callable(fn)
+
+    def test_get_adapter_telegram_returns_dict(self) -> None:
+        fn = get_adapter("telegram")
+        result = fn(_make_telegram_payload())
+        assert isinstance(result, dict)
+        assert result["surface_type"] == "telegram"
+
+    def test_get_adapter_slack_returns_dict(self) -> None:
+        fn = get_adapter("slack")
+        result = fn(_make_slack_event_payload())
+        assert isinstance(result, dict)
+        assert result["surface_type"] == "slack"
+
+    def test_unknown_surface_raises_value_error(self) -> None:
+        with pytest.raises(ValueError, match="Unknown surface adapter"):
+            get_adapter("whatsapp")
+
+    def test_unknown_surface_error_message_lists_available(self) -> None:
+        with pytest.raises(ValueError, match="slack"):
+            get_adapter("nonexistent")
+
+
+# ===========================================================================
+# Approval Buttons & Callback Parsing Helpers
+# ===========================================================================
+
+
+def _make_approval_response() -> Response:
+    return Response(
+        reply_text="Needs approval",
+        persona_used="ops",
+        route_decision=RouteDecision(
+            persona="ops",
+            confidence=0.9,
+            reasoning="Destructive action",
+        ),
+        routing_explanation="Summoned ops because destructive",
+        session_id="test-session",
+        status="pending_approval",
+        pending_approval=ApprovalRequest(
+            request_id="req-abc-123",
+            action=ActionRequest(
+                call_id="call-1",
+                tool_name="rm_database",
+                arguments={"target": "prod"},
+                caller_persona="ops",
+            ),
+            risk_level="high",
+            reason="This will delete the production database",
+        ),
+    )
+
+
+def _make_normal_response() -> Response:
+    return Response(
+        reply_text="All good",
+        persona_used="coder",
+        route_decision=RouteDecision(
+            persona="coder",
+            confidence=0.95,
+            reasoning="Code question",
+        ),
+        routing_explanation="Summoned coder",
+        session_id="test-session",
+        status="complete",
+    )
+
+
+# ===========================================================================
+# Telegram Approval Outbound & Callback Parsing
+# ===========================================================================
+
+
+class TestTelegramApprovalOutbound:
+    def test_pending_approval_has_reply_markup(self):
+        adapter = TelegramAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        assert "reply_markup" in result
+        assert "inline_keyboard" in result["reply_markup"]
+
+    def test_pending_approval_buttons_have_correct_callback_data(self):
+        adapter = TelegramAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        buttons = result["reply_markup"]["inline_keyboard"][0]
+        assert len(buttons) == 2
+        assert buttons[0]["callback_data"] == "appr:req-abc-123:approve"
+        assert buttons[1]["callback_data"] == "appr:req-abc-123:deny"
+
+    def test_pending_approval_text_contains_reason(self):
+        adapter = TelegramAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        assert "delete the production database" in result["text"]
+
+    def test_normal_response_no_reply_markup(self):
+        adapter = TelegramAdapter()
+        result = adapter.format_outbound(_make_normal_response())
+        assert "reply_markup" not in result
+
+
+class TestTelegramCallbackParsing:
+    def test_approve_callback(self):
+        adapter = TelegramAdapter()
+        payload = {"callback_query": {"data": "appr:req-abc-123:approve", "from": {"id": 99}}}
+        result = adapter.parse_callback(payload)
+        assert result["request_id"] == "req-abc-123"
+        assert result["decision"] == "approve"
+        assert result["approved"] is True
+        assert result["user_id"] == "99"
+        assert result["surface"] == "telegram"
+
+    def test_deny_callback(self):
+        adapter = TelegramAdapter()
+        payload = {"callback_query": {"data": "appr:req-xyz:deny", "from": {"id": 42}}}
+        result = adapter.parse_callback(payload)
+        assert result["decision"] == "deny"
+        assert result["approved"] is False
+
+    def test_missing_callback_query(self):
+        adapter = TelegramAdapter()
+        result = adapter.parse_callback({})
+        assert "error" in result
+
+    def test_malformed_data(self):
+        adapter = TelegramAdapter()
+        payload = {"callback_query": {"data": "invalid", "from": {"id": 1}}}
+        result = adapter.parse_callback(payload)
+        assert "error" in result
+
+    def test_unknown_decision(self):
+        adapter = TelegramAdapter()
+        payload = {"callback_query": {"data": "appr:req-1:maybe", "from": {"id": 1}}}
+        result = adapter.parse_callback(payload)
+        assert "error" in result
+
+
+# ===========================================================================
+# Slack Approval Outbound & Callback Parsing
+# ===========================================================================
+
+
+class TestSlackApprovalOutbound:
+    def test_pending_approval_has_actions_block(self):
+        adapter = SlackAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        action_blocks = [b for b in result["blocks"] if b["type"] == "actions"]
+        assert len(action_blocks) == 1
+
+    def test_pending_approval_buttons_have_correct_values(self):
+        adapter = SlackAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        action_block = [b for b in result["blocks"] if b["type"] == "actions"][0]
+        elements = action_block["elements"]
+        assert len(elements) == 2
+        assert elements[0]["value"] == "appr:req-abc-123:approve"
+        assert elements[1]["value"] == "appr:req-abc-123:deny"
+
+    def test_pending_approval_text_contains_reason(self):
+        adapter = SlackAdapter()
+        result = adapter.format_outbound(_make_approval_response())
+        section_blocks = [b for b in result["blocks"] if b["type"] == "section"]
+        section_text = section_blocks[0]["text"]["text"]
+        assert "delete the production database" in section_text
+
+    def test_normal_response_no_actions_block(self):
+        adapter = SlackAdapter()
+        result = adapter.format_outbound(_make_normal_response())
+        action_blocks = [b for b in result["blocks"] if b["type"] == "actions"]
+        assert len(action_blocks) == 0
+
+
+class TestSlackCallbackParsing:
+    def test_approve_callback(self):
+        adapter = SlackAdapter()
+        payload = {
+            "actions": [{"action_id": "approval_approve", "value": "appr:req-abc-123:approve"}],
+            "user": {"id": "U999"},
+        }
+        result = adapter.parse_callback(payload)
+        assert result["request_id"] == "req-abc-123"
+        assert result["decision"] == "approve"
+        assert result["approved"] is True
+        assert result["user_id"] == "U999"
+        assert result["surface"] == "slack"
+
+    def test_deny_callback(self):
+        adapter = SlackAdapter()
+        payload = {
+            "actions": [{"action_id": "approval_deny", "value": "appr:req-xyz:deny"}],
+            "user": {"id": "U111"},
+        }
+        result = adapter.parse_callback(payload)
+        assert result["decision"] == "deny"
+        assert result["approved"] is False
+
+    def test_missing_actions(self):
+        adapter = SlackAdapter()
+        result = adapter.parse_callback({})
+        assert "error" in result
+
+    def test_malformed_value(self):
+        adapter = SlackAdapter()
+        payload = {"actions": [{"value": "bad"}], "user": {"id": "U1"}}
+        result = adapter.parse_callback(payload)
+        assert "error" in result
+
+    def test_unknown_decision(self):
+        adapter = SlackAdapter()
+        payload = {"actions": [{"value": "appr:req-1:maybe"}], "user": {"id": "U1"}}
+        result = adapter.parse_callback(payload)
+        assert "error" in result
