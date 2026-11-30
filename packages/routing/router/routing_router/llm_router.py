@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 
 from contracts.models import (
     Autonomy,
+    LLMResponse,
     MemoryNode,
     PolicyEvaluation,
     RequestEnvelope,
@@ -340,18 +341,32 @@ class LLMRouter:
         """Convert the LLM output to a validated ``RouteDecision``.
 
         The LLM may return:
-        - A ``RouteDecision`` instance (when ``MockLLMProvider`` instantiates it).
-        - A ``dict`` (when a real provider returns parsed JSON).
+        - An ``LLMResponse`` instance (ADR-012) whose ``parsed``, ``payload``,
+          or ``text`` holds a ``RouteDecision``, ``dict``, or JSON ``str``.
+        - A ``RouteDecision`` instance directly.
+        - A ``dict`` (when a provider returns parsed JSON directly).
         - A ``str`` containing raw JSON.
 
         In all cases, autonomy is capped by the surface policy ceiling.
         """
+        if isinstance(raw, LLMResponse):
+            extracted = raw.parsed if raw.parsed is not None else raw.payload
+            if extracted is None:
+                raise ValueError(
+                    "LLMRouter: LLMResponse contains no parsed, payload, or text data"
+                )
+            raw = extracted
+
         if isinstance(raw, RouteDecision):
             decision = raw
         elif isinstance(raw, dict):
             decision = RouteDecision(**raw)
         elif isinstance(raw, str):
             parsed_dict = json.loads(raw.strip())
+            if not isinstance(parsed_dict, dict):
+                raise ValueError(
+                    f"LLMRouter: expected JSON object, got {type(parsed_dict)}"
+                )
             decision = RouteDecision(**parsed_dict)
         else:
             raise ValueError(

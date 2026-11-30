@@ -6,7 +6,12 @@ from surfaces_telegram_slack.adapter import (
     SlackAdapter,
     TelegramAdapter,
 )
-from surfaces_telegram_slack.adapter_registry import ADAPTERS, get_adapter
+from surfaces_telegram_slack.adapter_registry import (
+    ADAPTER_INSTANCES,
+    ADAPTERS,
+    get_adapter,
+    get_adapter_instance,
+)
 
 __all__ = [
     "CallbackCapableAdapter",
@@ -14,5 +19,7 @@ __all__ = [
     "SlackAdapter",
     "TelegramAdapter",
     "ADAPTERS",
+    "ADAPTER_INSTANCES",
     "get_adapter",
+    "get_adapter_instance",
 ]

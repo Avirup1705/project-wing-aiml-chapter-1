@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Type
 import pytest
 from contracts.models import (
     Autonomy,
+    LLMResponse,
     MemoryNode,
     PolicyEvaluation,
     RequestEnvelope,
@@ -113,23 +114,25 @@ class FakeLLMProvider:
         temperature: float = 0.7,
         max_tokens: int = 2048,
         **kwargs: Any,
-    ) -> str:
-        return "unused"
+    ) -> LLMResponse:
+        return LLMResponse(text="unused")
 
     async def structured(
         self,
         prompt: str,
-        schema: Type | Dict[str, Any],
+        schema: Type[Any] | Dict[str, Any],
         system: str = "",
         temperature: float = 0.0,
         **kwargs: Any,
-    ) -> Any:
+    ) -> LLMResponse:
         self.calls.append(
             {"prompt": prompt, "schema": schema, "system": system, "temperature": temperature}
         )
         if self._raise_exc:
             raise self._raise_exc
-        return self._response
+        if isinstance(self._response, LLMResponse):
+            return self._response
+        return LLMResponse(parsed=self._response)
 
 
 # ---------------------------------------------------------------------------
@@ -683,3 +686,144 @@ class TestFewShotExemplars:
     def test_exemplars_cover_all_personas(self) -> None:
         personas = {ex["decision"]["persona"] for ex in _FEW_SHOT_EXEMPLARS}
         assert {"coder", "researcher", "ops", "writer"}.issubset(personas)
+
+
+# ---------------------------------------------------------------------------
+# ADR-012 LLMResponse contract tests
+# ---------------------------------------------------------------------------
+
+
+class TestLLMResponseContract:
+    @pytest.mark.asyncio
+    async def test_llm_response_parsed_route_decision(self) -> None:
+        rd = RouteDecision(
+            persona="researcher",
+            tool_scope=["echo"],
+            autonomy="semi",
+            urgency="low",
+            confidence=0.91,
+            reasoning="Literature search.",
+        )
+        fake = FakeLLMProvider(response=LLMResponse(parsed=rd))
+        router = LLMRouter(llm_provider=fake)
+        decision = await router.route(
+            envelope=_make_envelope("Find papers on transformers"),
+            session_state=_make_session(),
+            surface_policy=_make_policy(default_autonomy="full"),
+            memory_context=[],
+        )
+        assert decision == rd
+
+    @pytest.mark.asyncio
+    async def test_llm_response_parsed_dict(self) -> None:
+        fake = FakeLLMProvider(
+            response=LLMResponse(
+                parsed={
+                    "persona": "ops",
+                    "tool_scope": ["echo"],
+                    "autonomy": "full",
+                    "urgency": "high",
+                    "confidence": 0.96,
+                    "reasoning": "Production outage.",
+                }
+            )
+        )
+        router = LLMRouter(llm_provider=fake)
+        decision = await router.route(
+            envelope=_make_envelope("URGENT outage", surface_type="slack"),
+            session_state=_make_session(),
+            surface_policy=_make_policy(default_autonomy="supervised"),
+            memory_context=[],
+        )
+        assert decision.persona == "ops"
+        assert decision.autonomy == "supervised"
+        assert decision.confidence == 0.96
+
+    @pytest.mark.asyncio
+    async def test_llm_response_payload_alias(self) -> None:
+        fake = FakeLLMProvider(
+            response=LLMResponse.model_validate(
+                {
+                    "payload": {
+                        "persona": "writer",
+                        "tool_scope": ["echo"],
+                        "autonomy": "semi",
+                        "urgency": "normal",
+                        "confidence": 0.89,
+                        "reasoning": "Release notes.",
+                    }
+                }
+            )
+        )
+        router = LLMRouter(llm_provider=fake)
+        decision = await router.route(
+            envelope=_make_envelope("Write release notes"),
+            session_state=_make_session(),
+            surface_policy=_make_policy(default_autonomy="full"),
+            memory_context=[],
+        )
+        assert decision.persona == "writer"
+        assert decision.confidence == 0.89
+
+    @pytest.mark.asyncio
+    async def test_llm_response_text_json(self) -> None:
+        json_str = json.dumps(
+            {
+                "persona": "coder",
+                "tool_scope": ["echo", "github_pr"],
+                "autonomy": "semi",
+                "urgency": "normal",
+                "confidence": 0.93,
+                "reasoning": "Refactor code.",
+            }
+        )
+        fake = FakeLLMProvider(response=LLMResponse(text=json_str))
+        router = LLMRouter(llm_provider=fake)
+        decision = await router.route(
+            envelope=_make_envelope("Refactor auth module"),
+            session_state=_make_session(),
+            surface_policy=_make_policy(default_autonomy="full"),
+            memory_context=[],
+        )
+        assert decision.persona == "coder"
+        assert decision.tool_scope == ["echo", "github_pr"]
+
+    @pytest.mark.asyncio
+    async def test_empty_llm_response_falls_back(self) -> None:
+        fake = FakeLLMProvider(response=LLMResponse())
+        router = LLMRouter(llm_provider=fake)
+        decision = await router.route(
+            envelope=_make_envelope(),
+            session_state=_make_session(),
+            surface_policy=_make_policy(),
+            memory_context=[],
+        )
+        assert decision == _FALLBACK_DECISION
+
+    @pytest.mark.asyncio
+    async def test_malformed_llm_response_raises_when_configured(self) -> None:
+        fake = FakeLLMProvider(response=LLMResponse(text="{not-valid-json"))
+        router = LLMRouter(llm_provider=fake, raise_on_parse_error=True)
+        with pytest.raises(json.JSONDecodeError):
+            await router.route(
+                envelope=_make_envelope(),
+                session_state=_make_session(),
+                surface_policy=_make_policy(),
+                memory_context=[],
+            )
+
+    @pytest.mark.asyncio
+    async def test_mock_llm_provider_integration(self) -> None:
+        from personas_runtime.mock_llm import MockLLMProvider
+
+        router = LLMRouter(llm_provider=MockLLMProvider())
+        decision = await router.route(
+            envelope=_make_envelope("Hello"),
+            session_state=_make_session(),
+            surface_policy=_make_policy(),
+            memory_context=[],
+        )
+        # MockLLMProvider returns {"result": ...} when schema() cannot be instantiated
+        # without required fields, so LLMRouter safely falls back.
+        assert isinstance(decision, RouteDecision)
+        assert decision == _FALLBACK_DECISION

@@ -6,11 +6,12 @@ Exposes /healthz, /v1/message, /v1/stream (SSE), /v1/webhooks/*, and /v1/approva
 import json
 from typing import Any, AsyncIterator, Dict, Optional
 
-from contracts.models import ApprovalResponse, Response
+from contracts.models import ApprovalResponse, Response, SurfaceContext
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from orchestrator.pipeline import OrchestratorPipeline, create_pipeline
 from pydantic import BaseModel, Field
+from surfaces_telegram_slack.adapter_registry import get_adapter_instance
 
 from api.idempotency import IdempotencyStore, InMemoryIdempotencyStore
 
@@ -111,10 +112,9 @@ def create_app(
     ) -> Any:
         """Ingress webhook for Telegram updates with idempotency deduplication."""
         data = await request.json()
+        adapter = get_adapter_instance("telegram")
+        parsed = adapter.parse_inbound(data)
         message = data.get("message", {})
-        text = message.get("text", "")
-        sender = str(message.get("from", {}).get("id", "telegram-user"))
-        chat_id = str(message.get("chat", {}).get("id", "telegram-chat"))
 
         # Idempotency resolution: update_id -> message_id -> Idempotency-Key header
         idem_key: Optional[str] = None
@@ -133,14 +133,29 @@ def create_app(
                     headers={"X-Idempotent-Replay": "true"},
                 )
 
+        chat_id = str(parsed.get("channel_id") or "telegram-chat")
         resp = await app_pipeline.process(
-            raw_input=text,
+            raw_input=parsed["text"],
             surface_type="telegram",
-            external_user_id=sender,
+            external_user_id=parsed["external_user_id"],
             session_id=f"tg-{chat_id}",
-            metadata={"telegram_chat_id": chat_id, "telegram_raw": data},
+            metadata={
+                "telegram_chat_id": chat_id,
+                "command": parsed.get("command"),
+                "telegram_raw": data,
+            },
+        )
+        surface_ctx = SurfaceContext(
+            surface_type="telegram",
+            client_id=parsed["client_id"],
+            channel_id=chat_id,
+            is_interactive=parsed["is_interactive"],
+            supports_markdown=parsed["supports_markdown"],
         )
         resp_dict = resp.model_dump(mode="json")
+        resp_dict["formatted_outbound"] = adapter.format_outbound(
+            resp, surface_context=surface_ctx
+        )
         if idem_key:
             await app_idempotency.set(idem_key, resp_dict)
         return resp_dict
@@ -152,14 +167,14 @@ def create_app(
     ) -> Any:
         """Ingress webhook for Slack Events API with idempotency deduplication."""
         data = await request.json()
+        adapter = get_adapter_instance("slack")
+        parsed = adapter.parse_inbound(data)
+
         # Handle Slack URL verification challenge
-        if data.get("type") == "url_verification":
-            return {"challenge": data.get("challenge")}
+        if "challenge" in parsed or data.get("type") == "url_verification":
+            return {"challenge": parsed.get("challenge", data.get("challenge"))}
 
         event = data.get("event", {})
-        text = event.get("text", "")
-        user = str(event.get("user", "slack-user"))
-        channel = str(event.get("channel", "slack-channel"))
 
         # Idempotency resolution: event_id -> client_msg_id -> Idempotency-Key header
         idem_key: Optional[str] = None
@@ -178,14 +193,25 @@ def create_app(
                     headers={"X-Idempotent-Replay": "true"},
                 )
 
+        channel = str(parsed.get("channel_id") or "slack-channel")
         resp = await app_pipeline.process(
-            raw_input=text,
+            raw_input=parsed["text"],
             surface_type="slack",
-            external_user_id=user,
+            external_user_id=parsed["external_user_id"],
             session_id=f"slack-{channel}",
             metadata={"slack_channel": channel, "slack_raw": data},
         )
+        surface_ctx = SurfaceContext(
+            surface_type="slack",
+            client_id=parsed["client_id"],
+            channel_id=channel,
+            is_interactive=parsed["is_interactive"],
+            supports_markdown=parsed["supports_markdown"],
+        )
         resp_dict = resp.model_dump(mode="json")
+        resp_dict["formatted_outbound"] = adapter.format_outbound(
+            resp, surface_context=surface_ctx
+        )
         if idem_key:
             await app_idempotency.set(idem_key, resp_dict)
         return resp_dict

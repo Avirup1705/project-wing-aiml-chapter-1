@@ -20,9 +20,13 @@ an enum so that it stays compatible with ``SurfaceType = str`` defined in
 
 from __future__ import annotations
 
-from typing import Callable, Dict
+from typing import Any, Callable, Dict
 
-from surfaces_telegram_slack.adapter import SlackAdapter, TelegramAdapter
+from surfaces_telegram_slack.adapter import (
+    ChatSurfaceAdapter,
+    SlackAdapter,
+    TelegramAdapter,
+)
 
 # ---------------------------------------------------------------------------
 # Singleton adapter instances (cheap, stateless)
@@ -36,13 +40,30 @@ _SLACK: SlackAdapter = SlackAdapter()
 # ---------------------------------------------------------------------------
 
 #: Mapping of surface name → inbound parser callable.
-ADAPTERS: Dict[str, Callable[[Dict], Dict]] = {
+ADAPTERS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "telegram": _TELEGRAM.parse_inbound,
     "slack": _SLACK.parse_inbound,
 }
 
+#: Mapping of surface name → full ChatSurfaceAdapter instance.
+ADAPTER_INSTANCES: Dict[str, ChatSurfaceAdapter] = {
+    "telegram": _TELEGRAM,
+    "slack": _SLACK,
+}
 
-def get_adapter(name: str) -> Callable[[Dict], Dict]:
+
+def get_adapter_instance(name: str) -> ChatSurfaceAdapter:
+    """Return the ``ChatSurfaceAdapter`` instance for the given surface *name*."""
+    try:
+        return ADAPTER_INSTANCES[name]
+    except KeyError as exc:
+        available = ", ".join(f'"{k}"' for k in sorted(ADAPTER_INSTANCES))
+        raise ValueError(
+            f"Unknown surface adapter '{name}'. Available adapters: {available}."
+        ) from exc
+
+
+def get_adapter(name: str) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Return the inbound-parser callable for the given surface *name*.
 
     Parameters

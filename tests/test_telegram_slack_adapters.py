@@ -18,9 +18,15 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import pytest
-from contracts.models import ActionRequest, ApprovalRequest, Response, RouteDecision
+from contracts.models import (
+    ActionRequest,
+    ApprovalRequest,
+    Response,
+    RouteDecision,
+    SurfaceContext,
+)
 from surfaces_telegram_slack.adapter import SlackAdapter, TelegramAdapter, _extract_telegram_command
-from surfaces_telegram_slack.adapter_registry import ADAPTERS, get_adapter
+from surfaces_telegram_slack.adapter_registry import ADAPTERS, get_adapter, get_adapter_instance
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -362,13 +368,13 @@ def _make_normal_response() -> Response:
 
 
 class TestTelegramApprovalOutbound:
-    def test_pending_approval_has_reply_markup(self):
+    def test_pending_approval_has_reply_markup(self) -> None:
         adapter = TelegramAdapter()
         result = adapter.format_outbound(_make_approval_response())
         assert "reply_markup" in result
         assert "inline_keyboard" in result["reply_markup"]
 
-    def test_pending_approval_buttons_have_correct_callback_data(self):
+    def test_pending_approval_buttons_have_correct_callback_data(self) -> None:
         adapter = TelegramAdapter()
         result = adapter.format_outbound(_make_approval_response())
         buttons = result["reply_markup"]["inline_keyboard"][0]
@@ -376,19 +382,19 @@ class TestTelegramApprovalOutbound:
         assert buttons[0]["callback_data"] == "appr:req-abc-123:approve"
         assert buttons[1]["callback_data"] == "appr:req-abc-123:deny"
 
-    def test_pending_approval_text_contains_reason(self):
+    def test_pending_approval_text_contains_reason(self) -> None:
         adapter = TelegramAdapter()
         result = adapter.format_outbound(_make_approval_response())
         assert "delete the production database" in result["text"]
 
-    def test_normal_response_no_reply_markup(self):
+    def test_normal_response_no_reply_markup(self) -> None:
         adapter = TelegramAdapter()
         result = adapter.format_outbound(_make_normal_response())
         assert "reply_markup" not in result
 
 
 class TestTelegramCallbackParsing:
-    def test_approve_callback(self):
+    def test_approve_callback(self) -> None:
         adapter = TelegramAdapter()
         payload = {"callback_query": {"data": "appr:req-abc-123:approve", "from": {"id": 99}}}
         result = adapter.parse_callback(payload)
@@ -398,25 +404,25 @@ class TestTelegramCallbackParsing:
         assert result["user_id"] == "99"
         assert result["surface"] == "telegram"
 
-    def test_deny_callback(self):
+    def test_deny_callback(self) -> None:
         adapter = TelegramAdapter()
         payload = {"callback_query": {"data": "appr:req-xyz:deny", "from": {"id": 42}}}
         result = adapter.parse_callback(payload)
         assert result["decision"] == "deny"
         assert result["approved"] is False
 
-    def test_missing_callback_query(self):
+    def test_missing_callback_query(self) -> None:
         adapter = TelegramAdapter()
         result = adapter.parse_callback({})
         assert "error" in result
 
-    def test_malformed_data(self):
+    def test_malformed_data(self) -> None:
         adapter = TelegramAdapter()
         payload = {"callback_query": {"data": "invalid", "from": {"id": 1}}}
         result = adapter.parse_callback(payload)
         assert "error" in result
 
-    def test_unknown_decision(self):
+    def test_unknown_decision(self) -> None:
         adapter = TelegramAdapter()
         payload = {"callback_query": {"data": "appr:req-1:maybe", "from": {"id": 1}}}
         result = adapter.parse_callback(payload)
@@ -429,13 +435,13 @@ class TestTelegramCallbackParsing:
 
 
 class TestSlackApprovalOutbound:
-    def test_pending_approval_has_actions_block(self):
+    def test_pending_approval_has_actions_block(self) -> None:
         adapter = SlackAdapter()
         result = adapter.format_outbound(_make_approval_response())
         action_blocks = [b for b in result["blocks"] if b["type"] == "actions"]
         assert len(action_blocks) == 1
 
-    def test_pending_approval_buttons_have_correct_values(self):
+    def test_pending_approval_buttons_have_correct_values(self) -> None:
         adapter = SlackAdapter()
         result = adapter.format_outbound(_make_approval_response())
         action_block = [b for b in result["blocks"] if b["type"] == "actions"][0]
@@ -444,14 +450,14 @@ class TestSlackApprovalOutbound:
         assert elements[0]["value"] == "appr:req-abc-123:approve"
         assert elements[1]["value"] == "appr:req-abc-123:deny"
 
-    def test_pending_approval_text_contains_reason(self):
+    def test_pending_approval_text_contains_reason(self) -> None:
         adapter = SlackAdapter()
         result = adapter.format_outbound(_make_approval_response())
         section_blocks = [b for b in result["blocks"] if b["type"] == "section"]
         section_text = section_blocks[0]["text"]["text"]
         assert "delete the production database" in section_text
 
-    def test_normal_response_no_actions_block(self):
+    def test_normal_response_no_actions_block(self) -> None:
         adapter = SlackAdapter()
         result = adapter.format_outbound(_make_normal_response())
         action_blocks = [b for b in result["blocks"] if b["type"] == "actions"]
@@ -459,7 +465,7 @@ class TestSlackApprovalOutbound:
 
 
 class TestSlackCallbackParsing:
-    def test_approve_callback(self):
+    def test_approve_callback(self) -> None:
         adapter = SlackAdapter()
         payload = {
             "actions": [{"action_id": "approval_approve", "value": "appr:req-abc-123:approve"}],
@@ -472,7 +478,7 @@ class TestSlackCallbackParsing:
         assert result["user_id"] == "U999"
         assert result["surface"] == "slack"
 
-    def test_deny_callback(self):
+    def test_deny_callback(self) -> None:
         adapter = SlackAdapter()
         payload = {
             "actions": [{"action_id": "approval_deny", "value": "appr:req-xyz:deny"}],
@@ -482,19 +488,142 @@ class TestSlackCallbackParsing:
         assert result["decision"] == "deny"
         assert result["approved"] is False
 
-    def test_missing_actions(self):
+    def test_missing_actions(self) -> None:
         adapter = SlackAdapter()
         result = adapter.parse_callback({})
         assert "error" in result
 
-    def test_malformed_value(self):
+    def test_malformed_value(self) -> None:
         adapter = SlackAdapter()
         payload = {"actions": [{"value": "bad"}], "user": {"id": "U1"}}
         result = adapter.parse_callback(payload)
         assert "error" in result
 
-    def test_unknown_decision(self):
+    def test_unknown_decision(self) -> None:
         adapter = SlackAdapter()
         payload = {"actions": [{"value": "appr:req-1:maybe"}], "user": {"id": "U1"}}
         result = adapter.parse_callback(payload)
         assert "error" in result
+
+
+# ===========================================================================
+# Surface-Capability-Aware Outbound Formatting & Webhook Integration
+# ===========================================================================
+
+
+class TestOutboundSurfaceCapabilities:
+    def test_telegram_strips_markdown_by_default(self) -> None:
+        resp = Response(
+            reply_text="Check **bold** and `code` and [link](https://example.com)",
+            persona_used="coder",
+            route_decision=RouteDecision(
+                persona="coder", confidence=0.9, reasoning="Test"
+            ),
+            routing_explanation="Summoned **coder**",
+            session_id="s1",
+            status="complete",
+        )
+        out = TelegramAdapter().format_outbound(resp)
+        assert out["parse_mode"] is None
+        assert "**" not in out["text"]
+        assert "`" not in out["text"]
+        assert "bold" in out["text"]
+        assert "link" in out["text"]
+
+    def test_telegram_preserves_markdown_when_surface_supports_it(self) -> None:
+        ctx = SurfaceContext(
+            surface_type="telegram",
+            client_id="tg-md",
+            supports_markdown=True,
+        )
+        resp = Response(
+            reply_text="Check **bold** and `code`",
+            persona_used="coder",
+            route_decision=RouteDecision(
+                persona="coder", confidence=0.9, reasoning="Test"
+            ),
+            routing_explanation="Summoned coder",
+            session_id="s1",
+            status="complete",
+        )
+        out = TelegramAdapter().format_outbound(resp, surface_context=ctx)
+        assert out["parse_mode"] == "Markdown"
+        assert "**bold**" in out["text"]
+
+    def test_slack_uses_plain_text_when_markdown_disabled(self) -> None:
+        ctx = SurfaceContext(
+            surface_type="slack",
+            client_id="slack-plain",
+            supports_markdown=False,
+        )
+        resp = Response(
+            reply_text="Hello **world**",
+            persona_used="coder",
+            route_decision=RouteDecision(
+                persona="coder", confidence=0.9, reasoning="Test"
+            ),
+            routing_explanation="Summoned coder",
+            session_id="s1",
+            status="complete",
+        )
+        out = SlackAdapter().format_outbound(resp, surface_context=ctx)
+        assert out["blocks"][0]["elements"][0]["type"] == "plain_text"
+        assert out["blocks"][1]["text"]["type"] == "plain_text"
+        assert "**" not in out["text"]
+
+    def test_get_adapter_instance_returns_adapters(self) -> None:
+        assert isinstance(get_adapter_instance("telegram"), TelegramAdapter)
+        assert isinstance(get_adapter_instance("slack"), SlackAdapter)
+        with pytest.raises(ValueError, match="Unknown surface adapter"):
+            get_adapter_instance("unknown")
+
+
+class TestWebhookAdapterIntegration:
+    def test_telegram_webhook_uses_adapter_and_formats_outbound(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from api.main import create_app
+        from fastapi.testclient import TestClient
+
+        mock_pipeline = AsyncMock()
+        mock_pipeline.process.return_value = _make_normal_response()
+
+        client = TestClient(create_app(pipeline=mock_pipeline))
+        res = client.post(
+            "/v1/webhooks/telegram",
+            json=_make_telegram_payload(update_id=501, user_id=77, chat_id=888, text="/start"),
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["formatted_outbound"]["method"] == "sendMessage"
+        assert body["formatted_outbound"]["parse_mode"] is None
+        _, kwargs = mock_pipeline.process.call_args
+        assert kwargs["metadata"]["command"] == "/start"
+
+    def test_slack_webhook_challenge_and_formatted_outbound(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from api.main import create_app
+        from fastapi.testclient import TestClient
+
+        mock_pipeline = AsyncMock()
+        mock_pipeline.process.return_value = _make_normal_response()
+
+        client = TestClient(create_app(pipeline=mock_pipeline))
+
+        challenge_res = client.post(
+            "/v1/webhooks/slack",
+            json={"type": "url_verification", "challenge": "chal-xyz"},
+        )
+        assert challenge_res.status_code == 200
+        assert challenge_res.json() == {"challenge": "chal-xyz"}
+        assert mock_pipeline.process.call_count == 0
+
+        event_res = client.post(
+            "/v1/webhooks/slack",
+            json=_make_slack_event_payload(user="U55", text="<@UBOT> hi", channel="C99", event_id="Ev99"),
+        )
+        assert event_res.status_code == 200
+        body = event_res.json()
+        assert "blocks" in body["formatted_outbound"]
+        assert body["formatted_outbound"]["blocks"][1]["text"]["type"] == "mrkdwn"

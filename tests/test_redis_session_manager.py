@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis.aioredis
@@ -99,6 +100,7 @@ class TestRedisSessionManagerUpdateSession:
         assert session.active_persona == "researcher"
 
         raw = await mgr._client.get("session:sess-keys")
+        assert raw is not None
         stored = json.loads(raw)
         assert stored["custom_flag"] is True
 
@@ -257,38 +259,38 @@ class TestRedisSessionManagerSerialization:
 class TestRedisSessionManagerErrors:
     """Tests for Redis error wrapping and cancelled error handling."""
 
-    async def test_redis_error_wrapped_on_get(self) -> None:
+    async def test_redis_error_wrapped_on_get(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mgr = await _make_manager()
-        mgr._client.get = AsyncMock(side_effect=redis.RedisError("Connection reset"))
+        monkeypatch.setattr(mgr._client, "get", AsyncMock(side_effect=redis.RedisError("Connection reset")))
 
         with pytest.raises(RuntimeError) as exc_info:
             await mgr.get_session("sess-err")
         assert "Redis error" in str(exc_info.value)
         assert isinstance(exc_info.value.__cause__, redis.RedisError)
 
-    async def test_redis_error_wrapped_on_update(self) -> None:
+    async def test_redis_error_wrapped_on_update(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mgr = await _make_manager()
         mock_pipe = MagicMock()
         mock_pipe.__aenter__.side_effect = redis.RedisError("Pipeline execution failed")
-        mgr._client.pipeline = MagicMock(return_value=mock_pipe)
+        monkeypatch.setattr(mgr._client, "pipeline", MagicMock(return_value=mock_pipe))
 
         with pytest.raises(RuntimeError) as exc_info:
             await mgr.update_session("sess-err", {"active_persona": "coder"})
         assert "Redis error" in str(exc_info.value)
         assert isinstance(exc_info.value.__cause__, redis.RedisError)
 
-    async def test_redis_error_wrapped_on_append_turn(self) -> None:
+    async def test_redis_error_wrapped_on_append_turn(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mgr = await _make_manager()
         mock_pipe = MagicMock()
         mock_pipe.__aenter__.side_effect = redis.RedisError("Append failed")
-        mgr._client.pipeline = MagicMock(return_value=mock_pipe)
+        monkeypatch.setattr(mgr._client, "pipeline", MagicMock(return_value=mock_pipe))
 
         with pytest.raises(RuntimeError) as exc_info:
             await mgr.append_turn("sess-err", "hi", "coder", "reply")
         assert "Redis error" in str(exc_info.value)
         assert isinstance(exc_info.value.__cause__, redis.RedisError)
 
-    async def test_watch_error_retries_and_raises(self) -> None:
+    async def test_watch_error_retries_and_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mgr = await _make_manager()
         attempts = 0
 
@@ -316,7 +318,7 @@ class TestRedisSessionManagerErrors:
                 attempts += 1
                 raise redis.WatchError("Watched key changed")
 
-        mgr._client.pipeline = MagicMock(return_value=WatchErrorPipeline())
+        monkeypatch.setattr(mgr._client, "pipeline", MagicMock(return_value=WatchErrorPipeline()))
 
         with pytest.raises(RuntimeError) as exc_info:
             await mgr.update_session("sess-conflict", {"active_persona": "coder"})
@@ -325,9 +327,11 @@ class TestRedisSessionManagerErrors:
         assert "WatchError" in str(exc_info.value)
         assert isinstance(exc_info.value.__cause__, redis.WatchError)
 
-    async def test_cancelled_error_not_wrapped(self) -> None:
+    async def test_cancelled_error_not_wrapped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mgr = await _make_manager()
-        mgr._client.get = AsyncMock(side_effect=asyncio.CancelledError("Task cancelled"))
+        monkeypatch.setattr(
+            mgr._client, "get", AsyncMock(side_effect=asyncio.CancelledError("Task cancelled"))
+        )
 
         with pytest.raises(asyncio.CancelledError):
             await mgr.get_session("sess-cancel")

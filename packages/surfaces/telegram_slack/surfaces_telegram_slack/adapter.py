@@ -22,9 +22,31 @@ Inbound dict keys expected by DefaultEventNormalizer
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Optional, Protocol
 
-from contracts.models import Response
+from contracts.models import Response, SurfaceContext
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_BOLD_RE = re.compile(r"(\*\*|__)(.*?)\1")
+_MD_ITALIC_RE = re.compile(r"(\*|_)(.*?)\1")
+_MD_HEADING_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
+
+
+def _strip_markdown(text: str) -> str:
+    """Convert common Markdown formatting into clean plain text."""
+    out = _MD_LINK_RE.sub(r"\1", text)
+    out = _MD_CODE_RE.sub(r"\1", out)
+    out = _MD_BOLD_RE.sub(r"\2", out)
+    out = _MD_ITALIC_RE.sub(r"\2", out)
+    out = _MD_HEADING_RE.sub("", out)
+    return out
+
 
 # ---------------------------------------------------------------------------
 # Protocol
@@ -38,7 +60,9 @@ class ChatSurfaceAdapter(Protocol):
         """Normalize raw platform payload into standard surface input dict."""
         ...
 
-    def format_outbound(self, response: Response) -> Dict[str, Any]:
+    def format_outbound(
+        self, response: Response, surface_context: Optional[SurfaceContext] = None
+    ) -> Dict[str, Any]:
         """Convert standard pipeline Response into surface-specific payload."""
         ...
 
@@ -128,18 +152,41 @@ class TelegramAdapter:
             "raw_update": payload,
         }
 
-    def format_outbound(self, response: Response) -> Dict[str, Any]:
+    def format_outbound(
+        self, response: Response, surface_context: Optional[SurfaceContext] = None
+    ) -> Dict[str, Any]:
         """Format a pipeline ``Response`` into a Telegram ``sendMessage`` payload.
 
-        Telegram does not render Markdown by default (``supports_markdown`` is
-        ``False``), so ``parse_mode`` is omitted and the routing explanation is
-        prepended as plain text.
+        Respects ``surface_context.supports_markdown`` when provided, falling
+        back to ``self.SUPPORTS_MARKDOWN`` (``False`` by default).
         """
+        use_markdown = (
+            surface_context.supports_markdown
+            if surface_context is not None
+            else self.SUPPORTS_MARKDOWN
+        )
+        parse_mode: Optional[str] = "Markdown" if use_markdown else None
+
         if response.status == "pending_approval" and response.pending_approval is not None:
+            explanation = (
+                response.routing_explanation
+                if use_markdown
+                else _strip_markdown(response.routing_explanation)
+            )
+            reason = (
+                response.pending_approval.reason
+                if use_markdown
+                else _strip_markdown(response.pending_approval.reason)
+            )
             return {
                 "method": "sendMessage",
-                "text": f"{response.routing_explanation}\n\n⚠️ Action requires approval:\n{response.pending_approval.reason}\n\nTool: {response.pending_approval.action.tool_name}\nRisk: {response.pending_approval.risk_level}",
-                "parse_mode": None,
+                "text": (
+                    f"{explanation}\n\n"
+                    f"⚠️ Action requires approval:\n{reason}\n\n"
+                    f"Tool: {response.pending_approval.action.tool_name}\n"
+                    f"Risk: {response.pending_approval.risk_level}"
+                ),
+                "parse_mode": parse_mode,
                 "reply_markup": {
                     "inline_keyboard": [
                         [
@@ -150,11 +197,21 @@ class TelegramAdapter:
                 },
             }
 
-        text = f"{response.routing_explanation}\n\n{response.reply_text}"
+        explanation = (
+            response.routing_explanation
+            if use_markdown
+            else _strip_markdown(response.routing_explanation)
+        )
+        body = (
+            response.reply_text
+            if use_markdown
+            else _strip_markdown(response.reply_text)
+        )
+        text = f"{explanation}\n\n{body}"
         return {
             "method": "sendMessage",
             "text": text,
-            "parse_mode": None,
+            "parse_mode": parse_mode,
         }
 
     def parse_callback(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -253,27 +310,52 @@ class SlackAdapter:
             "raw_event": payload,
         }
 
-    def format_outbound(self, response: Response) -> Dict[str, Any]:
+    def format_outbound(
+        self, response: Response, surface_context: Optional[SurfaceContext] = None
+    ) -> Dict[str, Any]:
         """Format a pipeline ``Response`` into a Slack Block Kit message payload.
 
-        Slack supports ``mrkdwn`` natively (``supports_markdown`` is ``True``),
-        so the routing explanation is rendered as bold mrkdwn and the reply
-        body is placed in a section block.
+        Respects ``surface_context.supports_markdown`` when provided, falling
+        back to ``self.SUPPORTS_MARKDOWN`` (``True`` by default).
         """
+        use_markdown = (
+            surface_context.supports_markdown
+            if surface_context is not None
+            else self.SUPPORTS_MARKDOWN
+        )
+        text_type = "mrkdwn" if use_markdown else "plain_text"
+
         if response.status == "pending_approval" and response.pending_approval is not None:
             request_id = response.pending_approval.request_id
+            ctx_text = (
+                f"*{response.routing_explanation}*"
+                if use_markdown
+                else _strip_markdown(response.routing_explanation)
+            )
+            section_text = (
+                f"⚠️ *Action requires approval*\n{response.pending_approval.reason}\n\n"
+                f"*Tool:* `{response.pending_approval.action.tool_name}`\n"
+                f"*Risk:* {response.pending_approval.risk_level}"
+                if use_markdown
+                else (
+                    f"⚠️ Action requires approval\n"
+                    f"{_strip_markdown(response.pending_approval.reason)}\n\n"
+                    f"Tool: {response.pending_approval.action.tool_name}\n"
+                    f"Risk: {response.pending_approval.risk_level}"
+                )
+            )
             return {
                 "text": f"Action requires approval: {response.pending_approval.reason}",
                 "blocks": [
                     {
                         "type": "context",
-                        "elements": [{"type": "mrkdwn", "text": f"*{response.routing_explanation}*"}],
+                        "elements": [{"type": text_type, "text": ctx_text}],
                     },
                     {
                         "type": "section",
                         "text": {
-                            "type": "mrkdwn",
-                            "text": f"⚠️ *Action requires approval*\n{response.pending_approval.reason}\n\n*Tool:* `{response.pending_approval.action.tool_name}`\n*Risk:* {response.pending_approval.risk_level}",
+                            "type": text_type,
+                            "text": section_text,
                         },
                     },
                     {
@@ -299,16 +381,26 @@ class SlackAdapter:
                 ],
             }
 
+        ctx_text = (
+            f"*{response.routing_explanation}*"
+            if use_markdown
+            else _strip_markdown(response.routing_explanation)
+        )
+        body_text = (
+            response.reply_text
+            if use_markdown
+            else _strip_markdown(response.reply_text)
+        )
         return {
-            "text": response.reply_text,
+            "text": body_text,
             "blocks": [
                 {
                     "type": "context",
-                    "elements": [{"type": "mrkdwn", "text": f"*{response.routing_explanation}*"}],
+                    "elements": [{"type": text_type, "text": ctx_text}],
                 },
                 {
                     "type": "section",
-                    "text": {"type": "mrkdwn", "text": response.reply_text},
+                    "text": {"type": text_type, "text": body_text},
                 },
             ],
         }

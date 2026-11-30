@@ -5,14 +5,13 @@ Owner: B3
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import redis.asyncio
-from redis.exceptions import RedisError, WatchError
-
 from contracts.models import SessionState
+from redis.exceptions import RedisError, WatchError
 
 
 class RedisSessionManager:
@@ -156,6 +155,16 @@ class RedisSessionManager:
                 raise RuntimeError(
                     f"Redis error while appending turn to session '{session_id}': {e}"
                 ) from e
+
+    async def delete_session(self, session_id: str) -> None:
+        """Delete a session from Redis, forcing a fresh state on next access."""
+        key = f"{self._prefix}{session_id}"
+        try:
+            await self._client.delete(key)
+        except RedisError as e:
+            raise RuntimeError(
+                f"Redis error while deleting session '{session_id}': {e}"
+            ) from e
 
     async def close(self) -> None:
         """Close the underlying Redis client connection."""

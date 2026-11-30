@@ -1,9 +1,9 @@
 """Tests for PersistentIdentityResolver."""
 
 from pathlib import Path
+
 import pytest
 import yaml
-
 from identity.persistent_resolver import PersistentIdentityResolver
 from identity.resolver import IdentityResolverRegistry
 
