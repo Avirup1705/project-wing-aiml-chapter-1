@@ -153,9 +153,7 @@ def create_app(
             supports_markdown=parsed["supports_markdown"],
         )
         resp_dict = resp.model_dump(mode="json")
-        resp_dict["formatted_outbound"] = adapter.format_outbound(
-            resp, surface_context=surface_ctx
-        )
+        resp_dict["formatted_outbound"] = adapter.format_outbound(resp, surface_context=surface_ctx)
         if idem_key:
             await app_idempotency.set(idem_key, resp_dict)
         return resp_dict
@@ -209,9 +207,7 @@ def create_app(
             supports_markdown=parsed["supports_markdown"],
         )
         resp_dict = resp.model_dump(mode="json")
-        resp_dict["formatted_outbound"] = adapter.format_outbound(
-            resp, surface_context=surface_ctx
-        )
+        resp_dict["formatted_outbound"] = adapter.format_outbound(resp, surface_context=surface_ctx)
         if idem_key:
             await app_idempotency.set(idem_key, resp_dict)
         return resp_dict
