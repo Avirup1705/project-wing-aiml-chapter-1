@@ -217,7 +217,9 @@ class ProductionContextBuilder:
         self._counter: TokenCounter = token_counter or CharRatioTokenCounter()
         self._repo_root: Path = Path(repo_root) if repo_root is not None else Path.cwd()
         self._allowed_repo_paths: Tuple[str, ...] = tuple(
-            allowed_repo_paths if allowed_repo_paths is not None else ("docs", "README.md", "packages", "apps")
+            allowed_repo_paths
+            if allowed_repo_paths is not None
+            else ("docs", "README.md", "packages", "apps")
         )
         self._max_repo_budget_ratio = max(0.0, min(0.5, max_repo_budget_ratio))
 
@@ -244,8 +246,7 @@ class ProductionContextBuilder:
             self._counter.count(persona.system_prompt)
             + self._counter.count(envelope.raw_text)
             + sum(
-                self._counter.count(s.name) + self._counter.count(s.description)
-                for s in tool_specs
+                self._counter.count(s.name) + self._counter.count(s.description) for s in tool_specs
             )
         )
         remaining_budget = max(0, budget - base_tokens)
@@ -351,11 +352,7 @@ class ProductionContextBuilder:
             if used_tokens + block_tokens <= history_budget:
                 selected_blocks.append(block)
                 used_tokens += block_tokens
-            elif (
-                len(block) == 1
-                and not selected_blocks
-                and history_budget >= 16
-            ):
+            elif len(block) == 1 and not selected_blocks and history_budget >= 16:
                 # Safely truncate an oversized single message if nothing else fits yet.
                 truncated = self._truncate_turn(block[0], history_budget)
                 if truncated is not None:
@@ -376,9 +373,7 @@ class ProductionContextBuilder:
             )
         return flattened, used_tokens, dropped
 
-    def _truncate_turn(
-        self, turn: Dict[str, Any], token_budget: int
-    ) -> Optional[Dict[str, Any]]:
+    def _truncate_turn(self, turn: Dict[str, Any], token_budget: int) -> Optional[Dict[str, Any]]:
         max_chars = token_budget * 4
         if max_chars < 40:
             return None
@@ -459,9 +454,7 @@ class ProductionContextBuilder:
                 dropped += 1
 
         if dropped > excluded:
-            notes.append(
-                f"Dropped {dropped - excluded} lower-ranked memory node(s) due to budget."
-            )
+            notes.append(f"Dropped {dropped - excluded} lower-ranked memory node(s) due to budget.")
         return selected, used_tokens, dropped
 
     def _build_repo_context(
@@ -535,4 +528,3 @@ class ProductionContextBuilder:
         if not snippets:
             return "", 0
         return "\n".join(snippets), used_tokens
-

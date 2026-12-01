@@ -74,8 +74,7 @@ class TestHistoryTrimming:
     async def test_trims_oldest_turns_and_preserves_order(self) -> None:
         builder = ProductionContextBuilder()
         history: List[Dict[str, Any]] = [
-            {"user_text": f"Turn {i} " + ("x" * 120), "reply_text": "ok"}
-            for i in range(10)
+            {"user_text": f"Turn {i} " + ("x" * 120), "reply_text": "ok"} for i in range(10)
         ]
         session = SessionState(session_id="sess-1", history=history)
 
@@ -270,7 +269,13 @@ class TestRepoContextBuilder:
             policy=_make_policy(budget=2048),
             session_state=SessionState(session_id="s1", history=[]),
             memory=[],
-            repo_paths=["docs/guide.md", ".env", "../outside.txt", ".git/config", "docs/missing.md"],
+            repo_paths=[
+                "docs/guide.md",
+                ".env",
+                "../outside.txt",
+                ".git/config",
+                "docs/missing.md",
+            ],
         )
         assert "Architecture overview." in bundle.persona_prompt
         assert "SECRET_KEY" not in bundle.persona_prompt
