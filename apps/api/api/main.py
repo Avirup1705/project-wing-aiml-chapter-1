@@ -5,15 +5,51 @@ Exposes /healthz, /v1/message, /v1/stream (SSE), /v1/webhooks/*, and /v1/approva
 
 import json
 from typing import Any, AsyncIterator, Dict, Optional
+from urllib.parse import parse_qs
 
 from contracts.models import ApprovalResponse, Response, SurfaceContext
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from orchestrator.pipeline import OrchestratorPipeline, create_pipeline
 from pydantic import BaseModel, Field
+from surfaces_telegram_slack.adapter import SlackAdapter, TelegramAdapter
 from surfaces_telegram_slack.adapter_registry import get_adapter_instance
 
 from api.idempotency import IdempotencyStore, InMemoryIdempotencyStore
+
+
+async def _record_approval_decision(
+    app_pipeline: OrchestratorPipeline,
+    request_id: str,
+    approved: bool,
+    approver_id: str,
+    feedback: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Submit an approval decision to the pipeline and return the execution/denial record."""
+    approval_response = ApprovalResponse(
+        approved=approved,
+        feedback=feedback,
+        approver=approver_id,
+        pending=False,
+    )
+    res = await app_pipeline.approval_manager.submit_decision(
+        request_id=request_id,
+        decision=approval_response,
+    )
+    if not res:
+        return {"error": f"Request '{request_id}' not found.", "status": "not_found"}
+    record: Dict[str, Any] = {
+        "request_id": request_id,
+        "approved": res.approved,
+        "approver_id": res.approver or approver_id,
+        "feedback": res.feedback,
+        "status": "approved" if res.approved else "denied",
+    }
+    exec_results = getattr(app_pipeline.approval_manager, "execution_results", {})
+    if request_id in exec_results:
+        tr = exec_results[request_id]
+        record["tool_result"] = tr.model_dump(mode="json")
+    return record
 
 
 class MessageRequest(BaseModel):
@@ -113,6 +149,25 @@ def create_app(
         """Ingress webhook for Telegram updates with idempotency deduplication."""
         data = await request.json()
         adapter = get_adapter_instance("telegram")
+
+        # Handle interactive approval button callbacks (Issue #17)
+        if (
+            isinstance(data, dict)
+            and "callback_query" in data
+            and isinstance(adapter, TelegramAdapter)
+        ):
+            parsed_cb = adapter.parse_callback(data)
+            if "error" in parsed_cb:
+                return JSONResponse(status_code=400, content=parsed_cb)
+            record = await _record_approval_decision(
+                app_pipeline=app_pipeline,
+                request_id=parsed_cb["request_id"],
+                approved=parsed_cb["approved"],
+                approver_id=f"telegram:{parsed_cb['user_id']}",
+            )
+            edit_message = adapter.format_callback_update(record, data)
+            return {**record, "edit_message": edit_message}
+
         parsed = adapter.parse_inbound(data)
         message = data.get("message", {})
 
@@ -163,9 +218,36 @@ def create_app(
         request: Request,
         idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     ) -> Any:
-        """Ingress webhook for Slack Events API with idempotency deduplication."""
-        data = await request.json()
+        """Ingress webhook for Slack Events API & interactive block_actions."""
+        content_type = request.headers.get("content-type", "")
+        if "application/x-www-form-urlencoded" in content_type:
+            raw_text = (await request.body()).decode("utf-8", errors="replace")
+            form_params = parse_qs(raw_text)
+            payload_str = (form_params.get("payload") or [""])[0]
+            data = json.loads(payload_str) if payload_str else {}
+        else:
+            data = await request.json()
+
         adapter = get_adapter_instance("slack")
+
+        # Handle interactive approval button callbacks (Issue #17)
+        if (
+            isinstance(data, dict)
+            and (data.get("type") == "block_actions" or "actions" in data)
+            and isinstance(adapter, SlackAdapter)
+        ):
+            parsed_cb = adapter.parse_callback(data)
+            if "error" in parsed_cb:
+                return JSONResponse(status_code=400, content=parsed_cb)
+            record = await _record_approval_decision(
+                app_pipeline=app_pipeline,
+                request_id=parsed_cb["request_id"],
+                approved=parsed_cb["approved"],
+                approver_id=f"slack:{parsed_cb['user_id']}",
+            )
+            update_message = adapter.format_callback_update(record, data)
+            return {**record, "update_message": update_message}
+
         parsed = adapter.parse_inbound(data)
 
         # Handle Slack URL verification challenge
@@ -228,30 +310,13 @@ def create_app(
         decision: ApprovalDecisionRequest,
     ) -> Dict[str, Any]:
         """Record an approval decision for an action request and execute/resume if approved."""
-        approval_response = ApprovalResponse(
-            approved=decision.approved,
-            feedback=decision.feedback,
-            approver=decision.approver_id,
-            pending=False,
-        )
-        res = await app_pipeline.approval_manager.submit_decision(
+        return await _record_approval_decision(
+            app_pipeline=app_pipeline,
             request_id=request_id,
-            decision=approval_response,
+            approved=decision.approved,
+            approver_id=decision.approver_id,
+            feedback=decision.feedback,
         )
-        if not res:
-            return {"error": f"Request '{request_id}' not found.", "status": "not_found"}
-        record: Dict[str, Any] = {
-            "request_id": request_id,
-            "approved": res.approved,
-            "approver_id": res.approver or decision.approver_id,
-            "feedback": res.feedback,
-            "status": "approved" if res.approved else "denied",
-        }
-        exec_results = getattr(app_pipeline.approval_manager, "execution_results", {})
-        if request_id in exec_results:
-            tr = exec_results[request_id]
-            record["tool_result"] = tr.model_dump(mode="json")
-        return record
 
     return app
 
