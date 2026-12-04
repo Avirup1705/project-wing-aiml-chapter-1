@@ -336,5 +336,65 @@ class TestContextBuilderRegistryAndCompatibility:
         assert counter.count("hi") == 1
         assert counter.count("a" * 40) == 10
 
+    @pytest.mark.asyncio
+    async def test_wildcard_tool_scope_resolves_specs(self) -> None:
+        from contracts.models import ToolSpec
+
+        specs = [
+            ToolSpec(name="echo", description="Echo", required_scopes=["basic"]),
+            ToolSpec(name="github_pr", description="Open PR", required_scopes=["git:write"]),
+            ToolSpec(name="doc_lookup", description="Lookup docs", required_scopes=["docs:read"]),
+        ]
+        builder = ProductionContextBuilder()
+
+        bundle_all = await builder.build(
+            envelope=_make_envelope("hi"),
+            decision=_make_decision(tools=["*"]),
+            persona=_make_persona("Sys"),
+            policy=_make_policy(budget=1024),
+            session_state=SessionState(session_id="s1", history=[]),
+            memory=[],
+            tool_specs=specs,
+        )
+        assert [s.name for s in bundle_all.tool_specs] == ["echo", "github_pr", "doc_lookup"]
+
+        bundle_git = await builder.build(
+            envelope=_make_envelope("hi"),
+            decision=_make_decision(tools=["git:*"]),
+            persona=_make_persona("Sys"),
+            policy=_make_policy(budget=1024),
+            session_state=SessionState(session_id="s1", history=[]),
+            memory=[],
+            tool_specs=specs,
+        )
+        assert [s.name for s in bundle_git.tool_specs] == ["github_pr"]
+
+    @pytest.mark.asyncio
+    async def test_doc_lookup_uses_path_or_url_in_context_header(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_doc_lookup(**kwargs: Any) -> Dict[str, Any]:
+            return {
+                "results": [
+                    {
+                        "path_or_url": "docs/decisions/ADR-012.md",
+                        "snippet": "ContextBundle tracks token budget.",
+                    }
+                ]
+            }
+
+        monkeypatch.setattr("personas_tools_impl.echo_tool.doc_lookup_handler", fake_doc_lookup)
+        builder = ProductionContextBuilder()
+        bundle = await builder.build(
+            envelope=_make_envelope("Tell me about ADR-012"),
+            decision=_make_decision(tools=["doc_lookup"]),
+            persona=_make_persona("Sys"),
+            policy=_make_policy(budget=2048),
+            session_state=SessionState(session_id="s1", history=[]),
+            memory=[],
+        )
+        assert "--- docs/decisions/ADR-012.md ---" in bundle.persona_prompt
+        assert "ContextBundle tracks token budget." in bundle.persona_prompt
+
     def teardown_method(self) -> None:
         ContextBuilderRegistry.reset()

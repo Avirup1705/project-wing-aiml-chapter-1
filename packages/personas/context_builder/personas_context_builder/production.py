@@ -306,12 +306,32 @@ class ProductionContextBuilder:
     def _resolve_tool_specs(
         self, decision: RouteDecision, kwargs: Dict[str, Any]
     ) -> List[ToolSpec]:
-        allowed = {name.lower() for name in decision.tool_scope}
+        if not decision.tool_scope:
+            return []
+
+        enforcer: Optional[Any] = None
+        try:
+            from personas_tools_core.enforcer import ToolScopeEnforcer
+
+            enforcer = ToolScopeEnforcer()
+        except ImportError:
+            enforcer = None
+
+        def _spec_allowed(spec: ToolSpec) -> bool:
+            if enforcer is not None:
+                if enforcer.is_allowed(spec.name, decision.tool_scope):
+                    return True
+                return any(
+                    enforcer.is_allowed(req, decision.tool_scope) for req in spec.required_scopes
+                )
+            allowed = {name.lower() for name in decision.tool_scope}
+            return "*" in allowed or spec.name.lower() in allowed
+
         candidate_specs: Optional[List[ToolSpec]] = kwargs.get("tool_specs") or kwargs.get(
             "available_tools"
         )
         if candidate_specs is not None:
-            return [spec for spec in candidate_specs if spec.name.lower() in allowed]
+            return [spec for spec in candidate_specs if _spec_allowed(spec)]
 
         registry = self.tool_registry
         if registry is None:
@@ -322,12 +342,17 @@ class ProductionContextBuilder:
             except ImportError:
                 registry = None
 
+        if registry is None:
+            return []
+
+        if hasattr(registry, "list_specs"):
+            return [spec for spec in registry.list_specs() if _spec_allowed(spec)]
+
         specs: List[ToolSpec] = []
-        if registry is not None:
-            for name in decision.tool_scope:
-                spec = registry.get_spec(name)
-                if spec is not None:
-                    specs.append(spec)
+        for name in decision.tool_scope:
+            spec = registry.get_spec(name)
+            if spec is not None:
+                specs.append(spec)
         return specs
 
     def _trim_history(
@@ -513,7 +538,7 @@ class ProductionContextBuilder:
 
                 res = doc_lookup_handler(query=envelope.raw_text[:200], source="docs", top_k=2)
                 for match in res.get("results", []):
-                    path_str = str(match.get("file", "docs"))
+                    path_str = str(match.get("path_or_url") or match.get("file", "docs"))
                     snippet = str(match.get("snippet", ""))
                     if not snippet:
                         continue
