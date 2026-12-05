@@ -5,6 +5,8 @@ Owner: A4
 
 from typing import Any, Callable, Dict, Protocol, Tuple
 
+from identity.persistent_resolver import PersistentIdentityResolver
+
 
 class IdentityResolver(Protocol):
     """Protocol for mapping surface-specific external IDs to internal canonical user IDs."""
@@ -69,3 +71,4 @@ class IdentityResolverRegistry:
         cls.register("in_memory", lambda **kwargs: InMemoryIdentityResolver(**kwargs))
         cls.register("default", lambda **kwargs: InMemoryIdentityResolver(**kwargs))
         cls.register("unset", lambda **kwargs: InMemoryIdentityResolver(**kwargs))
+        cls.register("persistent", lambda **kw: PersistentIdentityResolver(**kw))

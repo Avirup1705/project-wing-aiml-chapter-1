@@ -507,8 +507,10 @@ class SessionManagerRegistry:
 
     @classmethod
     def register_defaults(cls) -> None:
+        from routing_session.redis_manager import RedisSessionManager as _RedisSessionManager
+
         cls.register("in_memory", lambda **kwargs: InMemorySessionManager(**kwargs))
         cls.register("default", lambda **kwargs: InMemorySessionManager(**kwargs))
         cls.register("unset", lambda **kwargs: InMemorySessionManager(**kwargs))
-        cls.register("redis", lambda **kwargs: RedisSessionManager(**kwargs))
+        cls.register("redis", lambda **kwargs: _RedisSessionManager(**kwargs))
         cls.register("postgres", lambda **kwargs: PostgresSessionManager(**kwargs))
