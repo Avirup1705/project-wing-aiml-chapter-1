@@ -17,8 +17,8 @@
 /packages/surfaces/cli/             @tejrai07
 
 # Gateway & Identity (A3, A4)
-/packages/gateway/                  @owner-gateway
-/packages/identity/                 @owner-identity
+/packages/gateway/                  @avirup
+/packages/identity/                 @avirup
 
 # Routing & Session (B1, B2, B3)
 /packages/routing/surface_policy/   @tejrai07
