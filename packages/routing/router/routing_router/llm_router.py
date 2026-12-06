@@ -451,7 +451,6 @@ class LLMRouter:
             decision = RouteDecision(**parsed_dict)
         else:
             raise ValueError(f"LLMRouter: unexpected response type from LLMProvider: {type(raw)}")
-
         # Validate persona against known specialist personas
         normalized_persona = decision.persona.strip().lower()
         if normalized_persona not in _VALID_PERSONAS:
