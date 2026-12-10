@@ -21,27 +21,64 @@ class InMemoryIdentityResolver:
 
     def __init__(self, initial_mappings: Dict[Tuple[str, str], str] | None = None) -> None:
         # Key: (surface, external_id) -> canonical_user_id
-        self._mappings: Dict[Tuple[str, str], str] = initial_mappings or {
-            ("cli", "local-user"): "usr-dev-001",
-            ("telegram", "12345678"): "usr-dev-001",
-            ("slack", "U123456"): "usr-dev-001",
-        }
+        self._mappings = (
+            initial_mappings
+            if initial_mappings is not None
+            else {
+                ("cli", "local-user"): "usr-dev-001",
+                ("telegram", "12345678"): "usr-dev-001",
+                ("slack", "U123456"): "usr-dev-001",
+            }
+        )
 
     def resolve_user(self, surface: str, external_id: str) -> str:
-        # TODO (A4 Identity Owner): Implement persistent mapping, OAuth/SSO linking,
-        # or directory lookups.
-        key = (surface.lower(), external_id)
+        # Validate surface and external ID
+        if not isinstance(surface, str) or not surface.strip():
+            raise ValueError("Surface cannot be empty")
+
+        if not isinstance(external_id, str) or not external_id.strip():
+            raise ValueError("External ID cannot be empty")
+
+        # Normalize surface and external ID
+        normalized_surface = surface.strip().lower()
+        normalized_external_id = external_id.strip()
+
+        # Create mapping key
+        key = (normalized_surface, normalized_external_id)
+
+        # Return existing canonical user ID if available
         if key in self._mappings:
             return self._mappings[key]
 
-        # Deterministic fallback canonical ID
-        canonical_id = f"usr-{surface.lower()}-{external_id}"
+        # TODO (A4 Identity Owner): Implement persistent mapping, OAuth/SSO linking,
+        # or directory lookups.
+
+        # Generate deterministic fallback canonical ID
+        canonical_id = f"usr-{normalized_surface}-{normalized_external_id}"
         self._mappings[key] = canonical_id
+
         return canonical_id
 
     def register_mapping(self, surface: str, external_id: str, canonical_user_id: str) -> None:
         """Register a known mapping for testing or seeding."""
-        self._mappings[(surface.lower(), external_id)] = canonical_user_id
+
+        # Validate surface, external ID and canonical user ID
+        if not isinstance(surface, str) or not surface.strip():
+            raise ValueError("Surface cannot be empty")
+
+        if not isinstance(external_id, str) or not external_id.strip():
+            raise ValueError("External ID cannot be empty")
+
+        if not isinstance(canonical_user_id, str) or not canonical_user_id.strip():
+            raise ValueError("Canonical user ID cannot be empty")
+
+        # Normalize mapping values
+        normalized_surface = surface.strip().lower()
+        normalized_external_id = external_id.strip()
+        normalized_canonical_id = canonical_user_id.strip()
+
+        # Register the mapping
+        self._mappings[(normalized_surface, normalized_external_id)] = normalized_canonical_id
 
 
 class IdentityResolverRegistry:
